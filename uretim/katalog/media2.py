@@ -11,7 +11,7 @@ OUT = 'gbif_media.json'
 res = json.load(open(OUT)) if os.path.exists(OUT) else {}
 done = set(json.load(open('media_done.json'))) if os.path.exists('media_done.json') else set()
 lock = threading.Lock()
-UA = {'User-Agent': 'KampDefteri/1.9 (github.com/MuzafferAbdullahOrtakaya/kamp-defteri-haritalar)'}
+UA = {'User-Agent': 'KampDefteri/1.9 (github.com/muzafferabdullahortakaya65/kamp-defteri-haritalar)'}
 def get(u, tries=5):
     for i in range(tries):
         try: return json.load(urllib.request.urlopen(urllib.request.Request(u, headers=UA), timeout=25))

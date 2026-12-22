@@ -15,7 +15,7 @@ from PIL import Image
 
 APP = '/home/claude/kamp_defteri/assets/fauna'
 OMURGALI = {'memeli', 'kus', 'surungen', 'amfibi', 'balik'}
-UA = 'KampDefteri/1.9 (github.com/MuzafferAbdullahOrtakaya/kamp-defteri-haritalar)'
+UA = 'KampDefteri/1.9 (github.com/muzafferabdullahortakaya65/kamp-defteri-haritalar)'
 
 K = json.load(open('species_keep.json'))
 L = json.load(open('gbif_lists.json'))

@@ -10,7 +10,7 @@ Girdi: turler.json            [[gbif_anahtarı, bilimsel_ad, grup], ...]  (hayva
 """
 import argparse, json, os, time, urllib.error, urllib.parse, urllib.request
 
-UA = 'KampDefteriKatalog/2.0.1 (https://github.com/MuzafferAbdullahOrtakaya/kamp-defteri-haritalar; offline camping guide for Turkey)'
+UA = 'KampDefteriKatalog/2.0.1 (https://github.com/muzafferabdullahortakaya65/kamp-defteri-haritalar; offline camping guide for Turkey)'
 
 
 def sparql(q, tries=8):

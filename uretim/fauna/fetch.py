@@ -1,5 +1,5 @@
 import json, urllib.request, urllib.parse, re, os, time, sys, io
-UA = "KampDefteriBuild/1.4 (https://github.com/MuzafferAbdullahOrtakaya/kamp-defteri-haritalar)"
+UA = "KampDefteriBuild/1.4 (https://github.com/muzafferabdullahortakaya65/kamp-defteri-haritalar)"
 API = "https://commons.wikimedia.org/w/api.php?"
 def get(url, raw=False, tries=12):
     for i in range(tries):

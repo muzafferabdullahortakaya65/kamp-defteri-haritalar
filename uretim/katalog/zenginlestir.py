@@ -8,7 +8,7 @@ Girdi: turler.json  [[gbif_anahtarı, bilimsel_ad, grup], ...]
 import concurrent.futures as cf, io, json, os, re, time, urllib.parse, urllib.request
 from PIL import Image
 
-UA = 'KampDefteriKatalog/1.9 (https://github.com/MuzafferAbdullahOrtakaya/kamp-defteri-haritalar; offline camping guide for Turkey)'
+UA = 'KampDefteriKatalog/1.9 (https://github.com/muzafferabdullahortakaya65/kamp-defteri-haritalar; offline camping guide for Turkey)'
 TURLER = json.load(open('turler.json'))
 GRP = {str(k): g for k, _, g in TURLER}
 os.makedirs('out/img', exist_ok=True)
