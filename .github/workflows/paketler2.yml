@@ -1,0 +1,101 @@
+name: Harita paketleri (2. sürüm)
+
+# Türkiye, KKTC, Azerbaycan, Kazakistan, Kırgızistan, Özbekistan ve Türkmenistan.
+# v1 paketlerine dokunmaz: eski uygulama sürümleri onları kullanmaya devam eder.
+on:
+  workflow_dispatch:
+    inputs:
+      bolgeler:
+        description: 'Bölge kimlikleri ya da ülke kodları (virgülle), ya da "hepsi"'
+        default: 'hepsi'
+        required: true
+      yenile:
+        description: 'Var olan paketleri de yeniden üret (evet/hayır)'
+        default: 'hayır'
+
+permissions:
+  contents: write
+
+env:
+  SURUM: v2
+
+jobs:
+  hazirla:
+    runs-on: ubuntu-latest
+    outputs:
+      gruplar: ${{ steps.g.outputs.gruplar }}
+      kaynak: ${{ steps.g.outputs.kaynak }}
+    steps:
+      - uses: actions/checkout@v4
+      - name: Sürüm sayfasını aç (yoksa) ve işi böl
+        id: g
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          gh release view "$SURUM" >/dev/null 2>&1 || gh release create "$SURUM" --latest=false --title "Harita paketleri $SURUM" --notes "Alaçık internetsiz harita paketleri. Veri © OpenStreetMap katkıcıları (ODbL), Protomaps. Yükseklik: Mapterhorn, Copernicus GLO-30."
+          gh release view "$SURUM" --json assets --jq '.assets[].name' > var.txt
+          echo "kaynak=https://build.protomaps.com/$(curl -s https://build-metadata.protomaps.dev/builds.json | python3 -c 'import json,sys;print(json.load(sys.stdin)[-1]["key"])')" >> "$GITHUB_OUTPUT"
+          python3 uretim/v2/grup2.py "${{ github.event.inputs.bolgeler }}" "${{ github.event.inputs.yenile }}" var.txt >> "$GITHUB_OUTPUT"
+
+  uret:
+    needs: hazirla
+    if: needs.hazirla.outputs.gruplar != '[]'
+    runs-on: ubuntu-latest
+    timeout-minutes: 350
+    strategy:
+      fail-fast: false
+      max-parallel: 12
+      matrix:
+        grup: ${{ fromJson(needs.hazirla.outputs.gruplar) }}
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.12'
+      - name: Araçlar
+        run: |
+          pip install --quiet pmtiles pillow numpy scipy contourpy shapely tippecanoe
+          curl -fsSL https://github.com/protomaps/go-pmtiles/releases/download/v1.28.0/go-pmtiles_1.28.0_Linux_x86_64.tar.gz | sudo tar xz -C /usr/local/bin pmtiles
+          pmtiles version; tippecanoe --version
+      - name: Paketleri üret ve yükle
+        env:
+          GH_TOKEN: ${{ github.token }}
+          PROTOMAPS: ${{ needs.hazirla.outputs.kaynak }}
+        run: |
+          hata=0
+          for id in $(echo "${{ matrix.grup }}" | tr ',' ' '); do
+            ok=0
+            for deneme in 1 2 3; do
+              rm -rf "out/$id"
+              if python3 uretim/v2/paket2.py "$id" out; then ok=1; break; fi
+              echo "  $id: deneme $deneme başarısız, bekleniyor"; sleep 60
+            done
+            if [ "$ok" = 1 ]; then
+              yuk=1
+              for deneme in 1 2 3 4; do
+                # bilgi dosyası en son: o varsa paket tamdır
+                if gh release upload "$SURUM" out/$id/${id}_harita.pmtiles out/$id/${id}_egri.pmtiles out/$id/${id}_dem.pmtiles --clobber && gh release upload "$SURUM" out/$id/${id}_info.json --clobber; then yuk=0; break; fi
+                sleep 30
+              done
+              [ "$yuk" = 0 ] || { echo "::warning::$id yüklenemedi"; hata=1; }
+            else
+              echo "::warning::$id üretilemedi"; hata=1
+            fi
+            rm -rf "out/$id"
+          done
+          exit $hata
+
+  katalog:
+    needs: [hazirla, uret]
+    if: always()
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - name: Kataloğu üret ve yükle
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          mkdir bilgi
+          gh release download "$SURUM" --pattern '*_info.json' --dir bilgi
+          python3 uretim/v2/katalog2.py bilgi paketler.json
+          gh release upload "$SURUM" paketler.json --clobber
