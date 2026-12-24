@@ -61,33 +61,61 @@ def kind_of(t):
 
 
 def clean(s):
-    s = re.sub(r"\s+", " ", (s or "").replace("\u00a0", " ")).strip(" ;,")
+    s = re.sub(r"\s+", " ", (s or "").replace("\u00a0", " ").replace("\u200c", "")).strip(" ;,")
     return s.split(";")[0].strip()
+
+
+# Kiril sözcüğün içine karışmış Latin harfler (Yгүт → Үгүт)
+MIX = str.maketrans({"A": "А", "B": "В", "C": "С", "E": "Е", "H": "Н", "K": "К", "M": "М", "O": "О", "P": "Р", "T": "Т", "X": "Х", "Y": "Ү",
+                     "a": "а", "c": "с", "e": "е", "h": "һ", "i": "і", "k": "к", "m": "м", "o": "о", "p": "р", "t": "т", "x": "х", "y": "у", "I": "І"})
+CYR = re.compile(r"[\u0400-\u052f]")
+LATIN = re.compile(r"[A-Za-z\u00c0-\u024f\u0259\u018f]")
+
+
+def readable(v, land):
+    """Uygulamanın yazı tipinde bulunan yazılar: Latin ve Kiril. Ermeni, Arap, Çin yazısı atılır ("桑的克他斯山 Сандық тас" → "Сандық тас")"""
+    if not v:
+        return ""
+    bad = [ch for ch in v if ch.isalpha() and not CYR.match(ch) and not LATIN.match(ch) and ch not in "ʻʼəƏẞẠ-ỹ"]
+    if bad:
+        v = " ".join(w for w in v.split() if not any(ch in bad for ch in w)).strip(" -–/,;")
+        if not re.search(r"[\w]", v):
+            return ""
+    v = " ".join(w.translate(MIX) if CYR.search(w) and LATIN.search(w) else w for w in v.split(" "))
+    if land == "uz" and not CYR.search(v):
+        v = re.sub(r"([OoGg])[`'´ʻʼ’‘]", r"\1‘", v)
+        v = re.sub(r"[`'´ʻʼ]", "’", v)
+    return v.strip()
 
 
 def name_of(t, land):
     for k in LANGS[land] + ["name"]:
-        v = clean(t.get(k))
+        v = readable(clean(t.get(k)), land)
         if v:
             return v
     for k in OTHERS:
-        v = clean(t.get("name:" + k))
+        v = readable(clean(t.get("name:" + k)), land)
         if v:
             return v
     return ""
 
 
-def names(t, own):
+# "Ош шаары", "Daşoguz şäheri": kentin sınır alanı; aynı kentin noktası zaten var
+TAIL = re.compile(r"\s+(шаары|қаласы|şäheri|şehri|shahri|şəhəri|город|айылы|ауылы|obasy|kəndi)$", re.I)
+SETTLE = ("city", "town", "village", "hamlet")
+
+
+def names(t, own, land):
     """Öbür dillerdeki adlar: yalnızca varsa ve asıl addan farklıysa"""
     out = {}
     for k in OTHERS:
-        v = clean(t.get("name:" + k))
+        v = readable(clean(t.get("name:" + k)), k)
         if v and v != own:
             out[k] = v
-    plain = clean(t.get("name"))
+    plain = readable(clean(t.get("name")), land)
     if plain and plain != own and plain not in out.values():
         out["ad"] = plain
-    alt = clean(t.get("alt_name")) or clean(t.get("old_name"))
+    alt = readable(clean(t.get("alt_name")), land) or readable(clean(t.get("old_name")), land)
     if alt and alt != own and alt not in out.values() and len(alt) <= 40:
         out["alt"] = alt
     return out
@@ -118,7 +146,7 @@ class Poi(osmium.SimpleHandler):
         self.land, self.inside = land, inside
         self.out = []
         self.outside = 0
-        self.seen = {}
+        self.seen, self.cells = {}, {}
 
     def add(self, t, lat, lon, osm, area=False):
         k = kind_of(t)
@@ -128,8 +156,15 @@ class Poi(osmium.SimpleHandler):
             self.outside += 1
             return
         nm = name_of(t, self.land)
+        # Adı okunabilir yazıyla bulunmayan yer (sınırın hemen ötesi) işe yaramaz; su kaynağı adsız da kalır
+        if not nm and k not in ("spring", "water"):
+            return
+        if k in SETTLE:
+            nm = TAIL.sub("", nm)
+            if area and self.near_settlement(lat, lon, {"city": 9, "town": 5}.get(k, 1.5)):
+                return
         row = [KI[k], round(lat * 1e5), round(lon * 1e5), nm, ele_of(t)]
-        ex = names(t, nm) if nm else {}
+        ex = names(t, nm, self.land) if nm else {}
         for x in EXTRA.get(k, ()):
             if x in t:
                 ex[x] = clean(t[x])[:200]
@@ -150,7 +185,18 @@ class Poi(osmium.SimpleHandler):
                         self.out[i] = row
                     return
             self.seen.setdefault(key, []).append(len(self.out))
+        if k in SETTLE:
+            self.cells.setdefault((row[1] // 10000, row[2] // 10000), []).append((lat, lon, k))
         self.out.append(row)
+
+    def near_settlement(self, lat, lon, km):
+        a, b = round(lat * 1e5) // 10000, round(lon * 1e5) // 10000
+        for i in (-1, 0, 1):
+            for j in (-1, 0, 1):
+                for y, x, k in self.cells.get((a + i, b + j), ()):
+                    if math.hypot((y - lat) * 111, (x - lon) * 111 * math.cos(math.radians(lat))) < km and (km < 5 or k in ("city", "town")):
+                        return True
+        return False
 
     def node(self, n):
         if not n.tags:
@@ -301,7 +347,7 @@ def main(land, pbf, outdir):
         for k in ("ref", "network", "osmc:symbol", "colour", "website", "from", "to", "description", "operator", "symbol", "distance", "roundtrip"):
             if k in t:
                 meta[k] = t[k]
-        meta.update({k: v for k, v in names(t, name).items() if k in OTHERS})
+        meta.update({k: v for k, v in names(t, name, land).items() if k in OTHERS})
         routes.append({"m": meta, "g": [enc(s) for s in simp]})
     routes.sort(key=lambda r: -r["m"]["km"])
     rsize = pack(f"{outdir}/rotalar_{land}.json.gz", {"v": 2, "c": land, "t": today, "r": routes})
