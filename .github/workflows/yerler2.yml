@@ -1,0 +1,79 @@
+name: Yerler ve yürüyüş yolları (yeni ülkeler)
+
+# KKTC, Azerbaycan, Kazakistan, Kırgızistan, Özbekistan, Türkmenistan.
+# Türkiye'nin dosyaları yerler.yml ile üretilir; ona dokunmaz.
+on:
+  workflow_dispatch:
+  schedule:
+    - cron: '41 4 5 * *'   # her ayın 5'i
+
+permissions:
+  contents: write
+
+env:
+  SURUM: yerler2
+
+jobs:
+  uret:
+    runs-on: ubuntu-latest
+    timeout-minutes: 120
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - { ulke: kktc, yol: europe/cyprus }
+          - { ulke: az, yol: asia/azerbaijan }
+          - { ulke: kz, yol: asia/kazakhstan }
+          - { ulke: kg, yol: asia/kyrgyzstan }
+          - { ulke: uz, yol: asia/uzbekistan }
+          - { ulke: tm, yol: asia/turkmenistan }
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.12'
+      - name: Araçlar
+        run: pip install -q osmium shapely
+      - name: OSM verisini indir
+        run: |
+          for i in 1 2 3 4; do curl -fsSL -o u.osm.pbf "https://download.geofabrik.de/${{ matrix.yol }}-latest.osm.pbf" && break; sleep 45; done
+          ls -la u.osm.pbf
+      - name: Yerleri ve yolları çıkar
+        run: python uretim/yerler2/ulkeler.py ${{ matrix.ulke }} u.osm.pbf cikti
+      - uses: actions/upload-artifact@v4
+        with:
+          name: yer-${{ matrix.ulke }}
+          path: cikti
+          retention-days: 7
+
+  yayinla:
+    needs: uret
+    if: always()
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/download-artifact@v4
+        with:
+          pattern: yer-*
+          merge-multiple: true
+          path: cikti
+      - name: Özeti topla ve yükle
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          gh release view "$SURUM" >/dev/null 2>&1 || gh release create "$SURUM" --latest=false --title "Yerler ve yürüyüş yolları (yeni ülkeler)" --notes "KKTC, Azerbaycan, Kazakistan, Kırgızistan, Özbekistan ve Türkmenistan: su kaynakları, zirveler, geçitler, yerleşimler, göller, koruma alanları ve işaretli yürüyüş yolları. Veri © OpenStreetMap katkıcıları, ODbL 1.0 (https://www.openstreetmap.org/copyright)."
+          # Bu kez üretilemeyen ülke varsa eski özeti kaybolmasın
+          gh release download "$SURUM" -p surum2.json -D eski 2>/dev/null || true
+          python3 - <<'PY'
+          import glob, json, os
+          eski = json.load(open('eski/surum2.json')) if os.path.exists('eski/surum2.json') else {'ulkeler': {}}
+          u = eski['ulkeler']
+          for f in sorted(glob.glob('cikti/ozet_*.json')):
+              o = json.load(open(f))
+              u[o['ulke']] = {k: o[k] for k in ('t', 'yerler', 'rotalar', 'n', 'nr')}
+          assert u, 'hiç ülke üretilemedi'
+          json.dump({'t': max(x['t'] for x in u.values()), 'ulkeler': u}, open('cikti/surum2.json', 'w'))
+          print(open('cikti/surum2.json').read())
+          PY
+          gh release upload "$SURUM" cikti/yerler_*.json.gz cikti/rotalar_*.json.gz --clobber
+          gh release upload "$SURUM" cikti/surum2.json --clobber
