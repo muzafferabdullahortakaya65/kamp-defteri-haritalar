@@ -1,0 +1,129 @@
+name: Eksik yollar (3. sürüm paketler)
+
+# v2 harita paketlerine OSM'de olmayan dağ ve arazi yollarını ekler (Meta, Microsoft, TomTom).
+# Yalnızca harita dosyaları yeniden yazılır ve v3 sürümüne yüklenir; eş yükselti ve yükseklik v2'dekidir.
+# v1 ve v2'ye dokunmaz: eski uygulama sürümleri onları kullanmaya devam eder.
+on:
+  workflow_dispatch:
+    inputs:
+      bolgeler:
+        description: 'Bölge kimlikleri ya da ülke kodları (virgülle), ya da "hepsi"'
+        default: 'hepsi'
+        required: true
+      yenile:
+        description: 'Var olan paketleri de yeniden üret (evet/hayır)'
+        default: 'hayır'
+
+permissions:
+  contents: write
+
+env:
+  ESKI: v2
+  SURUM: v3
+
+jobs:
+  hazirla:
+    runs-on: ubuntu-latest
+    outputs:
+      gruplar: ${{ steps.g.outputs.gruplar }}
+      ulkeler: ${{ steps.g.outputs.ulkeler }}
+    steps:
+      - uses: actions/checkout@v4
+      - name: Sürüm sayfasını aç (yoksa) ve işi böl
+        id: g
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          pip install --quiet pmtiles numpy numba scipy pillow
+          gh release view "$SURUM" >/dev/null 2>&1 || gh release create "$SURUM" --latest=false --title "Harita paketleri $SURUM (dağ ve arazi yolları)" --notes "Alaçık internetsiz harita paketleri. OpenStreetMap'te çizilmemiş dağ, orman ve arazi yolları eklendi. Veri © OpenStreetMap katkıcıları (ODbL), Protomaps; eklenen yollar: Meta Map With AI (MIT), Microsoft RoadDetections (ODbL), TomTom / Overture Maps (ODbL). Bu derleme ODbL 1.0 lisansıyla sunulur."
+          gh release view "$SURUM" --json assets --jq '.assets[].name' > var.txt
+          python3 uretim/v3/grup3.py "${{ github.event.inputs.bolgeler }}" "${{ github.event.inputs.yenile }}" var.txt >> "$GITHUB_OUTPUT"
+
+  kaynak:
+    needs: hazirla
+    if: needs.hazirla.outputs.gruplar != '[]'
+    runs-on: ubuntu-latest
+    timeout-minutes: 120
+    strategy:
+      matrix:
+        ulke: ${{ fromJson(needs.hazirla.outputs.ulkeler) }}
+    steps:
+      - uses: actions/checkout@v4
+      - name: Yol verisini indir ve çevir
+        run: |
+          pip install --quiet numpy duckdb
+          sudo mkdir -p /mnt/gecici && sudo chmod 777 /mnt/gecici; df -h / /mnt
+          GECICI=/mnt/gecici python3 uretim/v3/kaynak.py "${{ matrix.ulke }}" kaynak
+          ls -la kaynak
+      - uses: actions/upload-artifact@v4
+        with:
+          name: kaynak-${{ matrix.ulke }}
+          path: kaynak
+          retention-days: 3
+          compression-level: 3
+
+  uret:
+    needs: [hazirla, kaynak]
+    runs-on: ubuntu-latest
+    timeout-minutes: 350
+    strategy:
+      fail-fast: false
+      max-parallel: 18
+      matrix:
+        grup: ${{ fromJson(needs.hazirla.outputs.gruplar) }}
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.12'
+      - uses: actions/download-artifact@v4
+        with:
+          pattern: ${{ matrix.grup.kaynak }}
+          path: kaynak
+          merge-multiple: true
+      - name: Paketlere yolları ekle ve yükle
+        env:
+          GH_TOKEN: ${{ github.token }}
+          DEPO: ${{ github.server_url }}/${{ github.repository }}/releases/download
+        run: |
+          pip install --quiet pmtiles numpy numba scipy pillow mapbox-vector-tile
+          ls -la kaynak; free -g | head -2
+          mkdir -p gir cik; hata=0
+          al() { curl -sfL --retry 8 --retry-all-errors -o "$2" "$DEPO/$ESKI/$1"; }
+          for id in ${{ matrix.grup.bolgeler }}; do
+            ok=0
+            for deneme in 1 2 3; do
+              rm -f gir/* cik/*
+              if al ${id}_harita.pmtiles gir/harita.pmtiles && al ${id}_dem.pmtiles gir/dem.pmtiles && al ${id}_info.json gir/info.json \
+                && EGRI_BAYT=$(python3 -c "import json;print(json.load(open('gir/info.json'))['files']['egri'])") \
+                   python3 uretim/v3/yol_ek.py "$id" gir/harita.pmtiles cik/${id}_harita.pmtiles kaynak gir/dem.pmtiles cik/${id}_info.json; then ok=1; break; fi
+              echo "  $id: deneme $deneme başarısız"; sleep 20
+            done
+            if [ "$ok" = 1 ]; then
+              yuk=1
+              for deneme in 1 2 3 4; do
+                # bilgi dosyası en son: o varsa paket tamdır
+                if gh release upload "$SURUM" cik/${id}_harita.pmtiles --clobber && gh release upload "$SURUM" cik/${id}_info.json --clobber; then yuk=0; break; fi
+                sleep 30
+              done
+              [ "$yuk" = 0 ] || { echo "::warning::$id yüklenemedi"; hata=1; }
+            else
+              echo "::warning::$id üretilemedi"; hata=1
+            fi
+          done
+          exit $hata
+
+  katalog:
+    needs: [hazirla, uret]
+    if: always()
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - name: Kataloğu üret ve yükle
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          mkdir bilgi
+          gh release download "$SURUM" --pattern '*_info.json' --dir bilgi
+          python3 uretim/v2/katalog2.py bilgi paketler.json
+          gh release upload "$SURUM" paketler.json --clobber
